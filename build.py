@@ -194,6 +194,29 @@ for slug, key, label, desc in NAV_PAGES + EXTRA_PAGES:
             }
         )
 
+# one page for every news story that has a full article
+for old in DIST.glob("news-*.html"):
+    old.unlink()
+for n in content.news_items():
+    if not content.has_article(n):
+        continue
+    name = content.article_file(n)
+    title = str(n.get("title") or "News")
+    shell = (
+        layout.replace("{{title}}", html.escape(f"{title} | {ORG}"))
+        .replace("{{description}}", html.escape(str(n.get("summary") or ""), quote=True))
+        .replace("{{social}}", social_links())
+        .replace("{{nav}}", nav_items())
+        .replace("{{footer_links}}", footer_links())
+        .replace("{{banner}}", BANNER if DEMO else "")
+        .replace("{{robots}}", ROBOTS_META)
+    )
+    shell = content.render(shell, DEMO, HOST, FORM_URL)
+    (DIST / name).write_text(shell.replace("{{content}}", content.article_html(n)), encoding="utf-8")
+    index.append({"url": name, "title_en": title, "title_fa": n.get("title_fa", ""), "title_ps": n.get("title_ps", ""),
+                  "text_en": f'{n.get("summary", "")} {n.get("body", "")}', "text_fa": f'{n.get("summary_fa", "")} {n.get("body_fa", "")}',
+                  "text_ps": f'{n.get("summary_ps", "")} {n.get("body_ps", "")}'})
+
 if DEMO:
     for slug, label, desc, portal in DEMO_PAGES:
         body = (SRC / "pages" / f"{slug}.html").read_text(encoding="utf-8")
@@ -217,7 +240,7 @@ if DEMO:
 pages_built = [s for s, *_ in NAV_PAGES] + ([p[0] for p in DEMO_PAGES] if DEMO else [])
 robots = "User-agent: *\nAllow: /\n"
 if SITE_URL and not NOINDEX:
-    urls = "".join(f"  <url><loc>{SITE_URL}/{'' if s == 'index' else s + '.html'}</loc></url>\n" for s in pages_built if s != "search")
+    urls = "".join(f"  <url><loc>{SITE_URL}/{'' if s == 'index' else s + '.html'}</loc></url>\n" for s in pages_built + [content.article_file(n)[:-5] for n in content.news_items() if content.has_article(n)] if s != "search")
     (DIST / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + urls + "</urlset>\n", encoding="utf-8")
     robots += f"Sitemap: {SITE_URL}/sitemap.xml\n"
 else:

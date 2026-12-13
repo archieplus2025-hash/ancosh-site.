@@ -4,6 +4,7 @@ import html
 import json
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 CONTENT = Path(__file__).parent / "content"
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -27,6 +28,7 @@ def items(folder):
             print(f"WARNING: skipped {p.name}: {e}")
             continue
         if isinstance(d, dict):
+            d["_slug"] = p.stem
             out.append(d)
     return out
 
@@ -113,14 +115,101 @@ def events_note(demo):
     return '<p class="note"><a class="link" href="contact.html" data-i18n="ev.ask">Questions about an event? Contact us</a></p>'
 
 
+def news_items():
+    return sorted(items("news"), key=lambda n: str(n.get("date", "")), reverse=True)
+
+
+def has_article(n):
+    return any(str(n.get(k) or "").strip() for k in ("body", "body_fa", "body_ps"))
+
+
+def article_file(n):
+    return f'news-{n["_slug"]}.html'
+
+
 def news_html():
-    ns = sorted(items("news"), key=lambda n: str(n.get("date", "")), reverse=True)
+    ns = news_items()
     if not ns:
         return '    <p class="center" data-i18n="news.none">No news has been posted yet.</p>'
-    return "\n".join(
-        f'    <div class="item"><div class="meta">{fmt_date(n.get("date"))}</div>'
-        f'<h3{fa(n, "title")}>{esc(n.get("title"))}</h3><p{fa(n, "summary")}>{esc(n.get("summary"))}</p></div>'
-        for n in ns)
+    out = []
+    for n in ns:
+        title = f'<h3{fa(n, "title")}>{esc(n.get("title"))}</h3>'
+        more = ""
+        if has_article(n):
+            href = quote(article_file(n))
+            title = f'<h3><a href="{href}"{fa(n, "title")}>{esc(n.get("title"))}</a></h3>'
+            more = f'<p><a class="link" href="{href}" data-i18n="news.more">Read more</a></p>'
+        out.append(f'    <div class="item"><div class="meta">{fmt_date(n.get("date"))}</div>'
+                   f'{title}<p{fa(n, "summary")}>{esc(n.get("summary"))}</p>{more}</div>')
+    return "\n".join(out)
+
+
+def inline(text):
+    """Bold, italic, links and images. Everything is escaped first, so raw HTML never gets through."""
+    saved = []
+
+    def keep(fragment):
+        saved.append(fragment)
+        return f"\x00{len(saved) - 1}\x00"
+
+    def image(m):
+        src = safe_href(quote(m.group(2), safe=":/?#&=%.-_~"))
+        return keep(f'<img src="{esc(src)}" alt="{esc(m.group(1))}" loading="lazy">') if src else ""
+
+    def link(m):
+        href = safe_href(m.group(2))
+        return keep(f'<a href="{esc(href)}"{link_attrs(href)}>{esc(m.group(1))}</a>') if href else m.group(1)
+
+    text = text.replace("\x00", "")
+    text = re.sub(r'!\[([^\]]*)\]\(<?([^)>"]+?)>?(?:\s+"[^"]*")?\)', image, text)
+    text = re.sub(r'\[([^\]]+)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)', link, text)
+    text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!>~|])", lambda m: keep(esc(m.group(1))), text)
+    text = esc(text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"(?<![\w*])[*_](?!\s)(.+?)(?<!\s)[*_](?![\w*])", r"<em>\1</em>", text)
+    for i in range(len(saved) - 1, -1, -1):
+        text = text.replace(f"\x00{i}\x00", saved[i])
+    return text
+
+
+def markdown(src):
+    out = []
+    for block in re.split(r"\n\s*\n", str(src or "").replace("\r\n", "\n").strip()):
+        lines = [l for l in block.split("\n") if l.strip()]
+        if not lines:
+            continue
+        head = re.match(r"^(#{1,6})\s+(.*)$", lines[0])
+        if head:
+            level = min(max(len(head.group(1)), 2), 4)
+            out.append(f"<h{level}>{inline(head.group(2))}</h{level}>")
+            lines = lines[1:]
+            if not lines:
+                continue
+        if all(re.match(r"^\s*([-*+]|\d+\.)\s+", l) for l in lines):
+            tag = "ol" if re.match(r"^\s*\d", lines[0]) else "ul"
+            rows = "".join("<li>" + inline(re.sub(r"^\s*([-*+]|\d+\.)\s+", "", l)) + "</li>" for l in lines)
+            out.append(f"<{tag}>{rows}</{tag}>")
+        elif all(l.lstrip().startswith(">") for l in lines):
+            out.append("<blockquote><p>" + inline(" ".join(l.lstrip()[1:].strip() for l in lines)) + "</p></blockquote>")
+        else:
+            out.append("<p>" + "<br>".join(inline(l.rstrip("\\ ")) for l in lines) + "</p>")
+    return "\n".join(out)
+
+
+def article_html(n):
+    parts = [f'<div class="sec article"><p class="meta">{fmt_date(n.get("date"))}</p>',
+             f'<h1{fa(n, "title")}>{esc(n.get("title"))}</h1>']
+    photo = safe_href(quote(str(n.get("image") or ""), safe=":/?#&=%.-_~"))
+    if photo:
+        parts.append(f'<img class="art-photo" src="{esc(photo)}" alt="">')
+    english = str(n.get("body") or "").strip() or str(n.get("summary") or "")
+    has = " ".join(f"has-{l}" for l in ("fa", "ps") if str(n.get(f"body_{l}") or "").strip())
+    parts.append(f'<div class="lb lb-en {has}" lang="en" dir="ltr">{markdown(english)}</div>')
+    for l in ("fa", "ps"):
+        if str(n.get(f"body_{l}") or "").strip():
+            parts.append(f'<div class="lb lb-{l}" lang="{l}" dir="rtl">{markdown(n[f"body_{l}"])}</div>')
+    parts.append('<p><a class="link" href="news.html" data-i18n="news.back">Back to news</a></p></div>')
+    return "\n".join(parts)
 
 
 def leaders_html():
@@ -234,6 +323,10 @@ collections:
       - { label: Headline, name: title, widget: string }
       - { label: Date, name: date, widget: datetime, format: "YYYY-MM-DD", date_format: "YYYY-MM-DD", time_format: false }
       - { label: Summary, name: summary, widget: text }
+      - { label: Photo (optional), name: image, widget: image, required: false }
+      - { label: Full article (optional), name: body, widget: markdown, required: false }
+      - { label: Full article in Dari/Farsi (optional), name: body_fa, widget: markdown, required: false }
+      - { label: Full article in Pashto (optional), name: body_ps, widget: markdown, required: false }
       - { label: Headline in Dari/Farsi (optional), name: title_fa, widget: string, required: false }
       - { label: Headline in Pashto (optional), name: title_ps, widget: string, required: false }
       - { label: Summary in Dari/Farsi (optional), name: summary_fa, widget: text, required: false }
